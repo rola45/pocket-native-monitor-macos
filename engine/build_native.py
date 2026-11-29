@@ -83,9 +83,20 @@ def toolchain(cache, system, machine, log):
     with tempfile.TemporaryDirectory(dir=cache) as scratch:
         root = Path(scratch)
         archive = root / f"zig.{extension}"
-        with urllib.request.urlopen(f"https://ziglang.org/download/0.13.0/{name}.{extension}", timeout=60) as incoming:
-            with archive.open("wb") as out:
-                shutil.copyfileobj(incoming, out)
+        url = f"https://ziglang.org/download/0.13.0/{name}.{extension}"
+        if system == "Darwin":
+            try:
+                run([
+                    "/usr/bin/curl", "--disable", "--fail", "--silent", "--show-error",
+                    "--location", "--proto", "=https", "--proto-redir", "=https",
+                    "--connect-timeout", "30", "--max-time", "600", "--output", str(archive), url,
+                ], log)
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError("Could not download Zig over HTTPS. See the curl error in the build log.") from error
+        else:
+            with urllib.request.urlopen(url, timeout=60) as incoming:
+                with archive.open("wb") as out:
+                    shutil.copyfileobj(incoming, out)
         with archive.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != expected:
                 raise RuntimeError("Zig archive failed SHA-256 verification.")
