@@ -361,7 +361,10 @@ struct MonitorView: View {
         checked.formIntersection(available)
         saveQueue(queuedROMs.filter { available.contains($0) })
         profiles = result["profiles"] as? [[String: Any]] ?? []
-        if initial { useProfile(result["device"] as? [String: Any] ?? [:]) }
+        if initial {
+            useProfile(result["device"] as? [String: Any] ?? [:])
+            if let notice = result["output_notice"] as? String, !notice.isEmpty { message = notice }
+        }
     }
 
     private func useProfile(_ profile: [String: Any]) {

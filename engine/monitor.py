@@ -21,7 +21,31 @@ import settings as local_settings
 HERE = Path(__file__).resolve().parent
 EMBEDDED_KIT = HERE / "embedded-kit" / "pocket-native-0.6.5"
 SETTINGS = local_settings.load()
-OUTPUT = Path(os.environ.get("PN_MONITOR_OUTPUT") or SETTINGS.get("output") or Path.home() / "Pocket Native Builds")
+DEFAULT_OUTPUT = Path.home() / "Pocket Native Builds"
+
+
+def ensure_output(path):
+    parts = path.parts
+    if len(parts) >= 3 and parts[1] == "Volumes" and not Path(*parts[:3]).is_mount():
+        raise OSError(f"The output volume is not mounted: {Path(*parts[:3])}")
+    path.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".pn-write-check-", dir=path):
+        pass
+
+
+def select_output():
+    override = os.environ.get("PN_MONITOR_OUTPUT")
+    preferred = Path(override or SETTINGS.get("output") or DEFAULT_OUTPUT).expanduser()
+    try:
+        ensure_output(preferred)
+        return preferred, ""
+    except OSError as error:
+        if override or preferred == DEFAULT_OUTPUT:
+            return preferred, str(error)
+        return DEFAULT_OUTPUT, f"The saved build folder is unavailable. Using {DEFAULT_OUTPUT}."
+
+
+OUTPUT, OUTPUT_NOTICE = select_output()
 PORT = int(os.environ.get("PN_MONITOR_PORT", "18766"))
 HOST = f"127.0.0.1:{PORT}"
 TOKEN = secrets.token_urlsafe(32)
@@ -272,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/options":
             kit = configured_kit()
             self.data({
-                "token": TOKEN, "kit": str(kit) if kit else "", "rom_folder": SETTINGS.get("roms", ""),
+                "output_notice": OUTPUT_NOTICE, "token": TOKEN, "kit": str(kit) if kit else "", "rom_folder": SETTINGS.get("roms", ""),
                 "bundled_kit": str(EMBEDDED_KIT) if build_native.is_kit(EMBEDDED_KIT) else "",
                 "roms": [{"path": str(path), "name": path.name} for path in choices()],
                 "device": device_public(),
@@ -350,6 +374,10 @@ class Handler(BaseHTTPRequestHandler):
         self.queue_roms(kit, roms)
 
     def queue_roms(self, kit, roms, retry_of=None):
+        try:
+            ensure_output(OUTPUT)
+        except OSError as error:
+            raise RuntimeError(f"Cannot write to the build folder {OUTPUT}: {error}") from error
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         batch_id = secrets.token_hex(8)
         order = time.time_ns()

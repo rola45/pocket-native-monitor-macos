@@ -17,6 +17,7 @@ Build Nintendo 3DS game packages with Pocket Native and send them to your handhe
 
 - **Build several games in one batch.** Filter your library, select your games, and start the queue when you're ready.
 - **Choose your Pocket Native version.** The app includes Pocket Native 0.6.5. Use the **Kit** menu to select another version.
+- **Builds stay available when an external drive is missing.** If the saved output folder is unavailable when the app opens, it uses the Pocket Native Builds folder in your home directory.
 - **Manage builds and transfers.** Follow progress, cancel a queued or active job, retry a failed build, and open logs or output in Finder.
 - **Remember your handhelds.** Switch between saved SFTP host settings, destinations, and verified host keys.
 - **Send games over SFTP.** Install to muOS or a compatible Linux handheld, or copy a package for import in the Android Pocket Native app.

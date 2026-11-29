@@ -5,8 +5,8 @@
 <key>CFBundleExecutable</key><string>Pocket Native Monitor</string>
 <key>CFBundleName</key><string>Pocket Native Monitor</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.2</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>1.0.3</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Connects to your handheld to copy Pocket Native games.</string>
 </dict></plist>
