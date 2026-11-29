@@ -208,7 +208,7 @@ struct MonitorView: View {
                 let number = Int.random(in: 49152...65535)
                 url = "http://127.0.0.1:\(number)"
                 let process = Process()
-                process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/worker/worker")
+                process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/worker/worker")
                 process.environment = ProcessInfo.processInfo.environment.merging(["PN_MONITOR_PORT": String(number)]) { _, new in new }
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice

@@ -6,9 +6,9 @@ python="${PYTHON:-python3}"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Pocket Native Monitor.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" dist
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
 xcrun swiftc -parse-as-library -O -target arm64-apple-macos26.0 Monitor.swift -o "$app/Contents/MacOS/Pocket Native Monitor"
-"$python" -m PyInstaller --noconfirm --name worker --distpath "$app/Contents/Helpers" --workpath "$stage/work" --specpath "$stage" --add-data "$kit_dir:embedded-kit" engine/worker.py
+"$python" -m PyInstaller --noconfirm --name worker --distpath "$app/Contents/Resources" --workpath "$stage/work" --specpath "$stage" --add-data "$kit_dir:embedded-kit" engine/worker.py
 cp Info.plist "$app/Contents/"
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
