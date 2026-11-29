@@ -4,6 +4,18 @@ Queue Pocket Native builds and send them to your handheld from a native SwiftUI 
 
 [Download for Apple Silicon](https://github.com/rola45/pocket-native-monitor-macos/releases/latest) · Requires macOS 26 or later. The distributed app is ad hoc signed.
 
+## Open on macOS
+
+Download the ZIP from [GitHub Releases](https://github.com/rola45/pocket-native-monitor-macos/releases/latest), extract it, and open **Pocket Native Monitor.app**.
+
+If macOS says it can't verify the developer or check the app for malicious software, and you trust the download:
+
+1. Try to open the app once and dismiss the alert.
+2. Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway** (**Abrir de todos modos**).
+3. Authenticate if prompted, then confirm **Open**.
+
+This approval applies to the app you opened. An explicit malware detection or damaged-app alert is a different case. See [Apple's guide to opening apps safely](https://support.apple.com/en-us/102445).
+
 ## Screenshots
 
 ![Pocket Native Monitor showing an empty ROM library and the Start compilation button](docs/screenshots/build-queue.png)
