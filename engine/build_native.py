@@ -5,6 +5,8 @@ import os
 import platform
 import shutil
 import subprocess
+import signal
+from contextvars import ContextVar
 import tarfile
 import tempfile
 import urllib.request
@@ -38,8 +40,31 @@ def is_kit(folder):
     return runtime and (embedded or source)
 
 
+CANCEL_BUILD = ContextVar("cancel_build", default=None)
+
+
+class BuildCancelled(RuntimeError):
+    pass
+
+
 def run(command, log, **kwargs):
-    subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, **kwargs)
+    cancel = CANCEL_BUILD.get()
+    if cancel is None:
+        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True, **kwargs)
+        return
+    if cancel.is_set():
+        raise BuildCancelled()
+    with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, **kwargs) as process:
+        while process.poll() is None:
+            if cancel.wait(0.2):
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                raise BuildCancelled()
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
 
 
 def toolchain(cache, system, machine, log):

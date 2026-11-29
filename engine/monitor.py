@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import queue
+import shutil
 import time
 import subprocess
 import threading
@@ -26,6 +27,9 @@ HOST = f"127.0.0.1:{PORT}"
 TOKEN = secrets.token_urlsafe(32)
 SETTINGS_LOCK = threading.Lock()
 DEPLOY_LOCK = threading.Lock()
+JOB_LOCK = threading.Lock()
+BUILD_CANCEL = threading.Event()
+DEPLOY_CANCEL = threading.Event()
 BATCHES = queue.Queue()
 ACTIVE_DEPLOY = None
 ACTIVE_BUILD = None
@@ -66,7 +70,12 @@ def build_batch(kit, jobs):
         compiler = None
         setup_failed = None
         for rom, job in jobs:
-            ACTIVE_BUILD = job
+            with JOB_LOCK:
+                if "BUILD_CANCELLED" in read_tail(job / "build.log"):
+                    continue
+                ACTIVE_BUILD = job
+                BUILD_CANCEL.clear()
+            context = build_native.CANCEL_BUILD.set(BUILD_CANCEL)
             with (job / "build.log").open("a", buffering=1) as log:
                 print("== Native compilation", file=log)
                 try:
@@ -75,15 +84,24 @@ def build_batch(kit, jobs):
                     if compiler is None:
                         try:
                             compiler = build_native.prepare(kit, clean, local_settings.HOME / "toolchain", log)
+                        except build_native.BuildCancelled:
+                            shutil.rmtree(clean, ignore_errors=True)
+                            raise
                         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                             setup_failed = str(error)
                             raise
                     work = root / "work"
                     build_native.compile_rom(kit, clean, rom, job, work, compiler, log)
-                    print("BUILD_SUCCESS", file=log)
+                    with JOB_LOCK:
+                        print("BUILD_CANCELLED" if BUILD_CANCEL.is_set() else "BUILD_SUCCESS", file=log)
+                        ACTIVE_BUILD = None
+                except build_native.BuildCancelled:
+                    print("BUILD_CANCELLED", file=log)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     print(f"BUILD_FAILED {error}", file=log)
-            ACTIVE_BUILD = None
+            with JOB_LOCK:
+                ACTIVE_BUILD = None
+            build_native.CANCEL_BUILD.reset(context)
 
 
 def work_queue():
@@ -105,7 +123,7 @@ def restore_queue():
             order = metadata["queue_position"]
             log = path.with_name("build.log")
             raw = read_tail(log)
-            if "BUILD_SUCCESS" in raw or "BUILD_FAILED" in raw:
+            if any(marker in raw for marker in ("BUILD_SUCCESS", "BUILD_FAILED", "BUILD_CANCELLED")):
                 continue
             if "== Native compilation" in raw:
                 with log.open("a") as stream:
@@ -171,7 +189,11 @@ def report(log):
 
     phases = re.findall(r"(?m)^DEPLOY_PHASE ([^\r\n]+)", deploy)
     transfer_status = None
-    if "DEPLOY_SUCCESS" in deploy:
+    if "DEPLOY_CANCELLED" in deploy:
+        status = "Transferencia cancelada"
+    elif "BUILD_CANCELLED" in raw:
+        status = "Compilación cancelada"
+    elif "DEPLOY_SUCCESS" in deploy:
         transfer_status = {"phase": "Copia verificada", "active": False}
         status = "Instalado en la handheld"
     elif "DEPLOY_FAILED" in deploy:
@@ -207,7 +229,10 @@ def report(log):
         "updated": datetime.fromtimestamp(updated).strftime("%d/%m %H:%M:%S"),
         "location": str(parent), "tail": "\n".join((deploy or raw).splitlines()[-14:]),
         "transfer": transfer_status,
-        "key": str(parent), "ready": "BUILD_SUCCESS" in raw and "DEPLOY_SUCCESS" not in deploy
+        "key": str(parent),
+        "can_cancel": ACTIVE_BUILD == parent or ACTIVE_DEPLOY == parent or status == "En cola",
+        "can_retry": bool(metadata.get("rom_path") and status in ("Compilación cancelada", "Revisar el registro")),
+        "ready": "BUILD_SUCCESS" in raw and "DEPLOY_SUCCESS" not in deploy
         and not metadata.get("managed") and not (transfer_status and transfer_status["active"]),
     }
 
@@ -251,6 +276,7 @@ class Handler(BaseHTTPRequestHandler):
                 "bundled_kit": str(EMBEDDED_KIT) if build_native.is_kit(EMBEDDED_KIT) else "",
                 "roms": [{"path": str(path), "name": path.name} for path in choices()],
                 "device": device_public(),
+                "profiles": list(SETTINGS.get("profiles", {}).values()),
             })
         elif path == "/api/progress":
             device = DEVICE
@@ -266,6 +292,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         actions = {
             "/api/folders": self.set_folders, "/api/pick": self.pick_folder, "/api/build": self.enqueue,
+            "/api/cancel": self.cancel_job, "/api/retry": self.retry_job,
             "/api/probe-device": self.probe_device,
             "/api/connect": self.connect_device, "/api/disconnect": self.disconnect_device,
             "/api/deploy": lambda body: self.deploy_job(body.get("job")),
@@ -320,6 +347,9 @@ class Handler(BaseHTTPRequestHandler):
         roms = [Path(value) for value in dict.fromkeys(values)]
         if not all(rom in available for rom in roms):
             raise ValueError("A selected ROM is no longer in the configured folder.")
+        self.queue_roms(kit, roms)
+
+    def queue_roms(self, kit, roms, retry_of=None):
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         batch_id = secrets.token_hex(8)
         order = time.time_ns()
@@ -331,11 +361,38 @@ class Handler(BaseHTTPRequestHandler):
             metadata = {"name": rom.stem, "kit": kit.name, "kit_path": "" if bundled else str(kit),
                         "kit_bundled": bundled, "batch_id": batch_id,
                         "rom_path": str(rom), "queue_position": order + index}
+            if retry_of:
+                metadata["retry_of"] = retry_of
             (job / "job.json").write_text(json.dumps(metadata, ensure_ascii=False))
             (job / "build.log").write_text("QUEUED\n")
             jobs.append((rom, job))
         BATCHES.put((kit, jobs))
         self.data({"queued": len(jobs)}, 202)
+
+    def cancel_job(self, data):
+        with JOB_LOCK:
+            job = next((item for item in reports() if item["key"] == data["job"] and item["can_cancel"]), None)
+            if job is None:
+                raise ValueError("This job can no longer be cancelled.")
+            path = Path(job["key"])
+            if ACTIVE_DEPLOY == path:
+                DEPLOY_CANCEL.set()
+            elif ACTIVE_BUILD == path:
+                BUILD_CANCEL.set()
+            else:
+                with (path / "build.log").open("a") as log:
+                    print("BUILD_CANCELLED", file=log)
+        self.data({"accepted": True}, 202)
+
+    def retry_job(self, data):
+        job = next((item for item in reports() if item["key"] == data["job"] and item["can_retry"]), None)
+        if job is None:
+            raise ValueError("This job cannot be retried.")
+        kit = EMBEDDED_KIT if job.get("kit_bundled") else Path(job.get("kit_path", ""))
+        rom = Path(job["rom_path"])
+        if not rom.is_file() or not build_native.is_kit(kit):
+            raise ValueError("The original ROM or Pocket Native kit is unavailable.")
+        self.queue_roms(kit, [rom], retry_of=job["key"])
 
     def probe_device(self, data):
         self.data({"ports": handheld.probe_ports(data["host"].strip())})
@@ -368,7 +425,9 @@ class Handler(BaseHTTPRequestHandler):
             profile = {"host": device.host, "port": device.port, "username": device.username,
                        "fingerprint": device.fingerprint, "platform": device.platform, "destination": device.destination,
                        "autoconnect": username == "muos" and not data.get("password")}
-            update_settings(device=profile)
+            key = f"{device.host.lower()}:{device.port}/{device.username}"
+            profiles = {**SETTINGS.get("profiles", {}), key: {**profile, "id": key, "name": name}}
+            update_settings(device=profile, profiles=profiles)
             DEVICE, DEVICE_NAME = device, name
             self.data({"connected": True, "device_name": name, "platform": device.platform,
                        "destination": device.destination})
@@ -402,12 +461,13 @@ class Handler(BaseHTTPRequestHandler):
             self.data({"error": "Connect your handheld via SFTP first."}, 503)
             return
 
+        DEPLOY_CANCEL.clear()
         ACTIVE_DEPLOY = Path(key)
 
         def send():
             global ACTIVE_DEPLOY
             try:
-                handheld.deploy(Path(key), job, device)
+                handheld.deploy(Path(key), job, device, DEPLOY_CANCEL)
             finally:
                 ACTIVE_DEPLOY = None
                 DEPLOY_LOCK.release()

@@ -37,6 +37,14 @@ struct MonitorView: View {
 
     @State private var connectionOpen = false
     @State private var online = false
+    @State private var profiles: [[String: Any]] = []
+
+    private func tr(_ text: String) -> String {
+        if text.hasPrefix("Copiando ROM · ") {
+            return text.replacingOccurrences(of: "Copiando ROM", with: "Copying ROM").replacingOccurrences(of: " de ", with: " of ")
+        }
+        return Self.translations[text] ?? text
+    }
     @AppStorage("pendingROMPaths") private var pendingROMPaths = "[]"
 
     private var queuedROMs: [String] {
@@ -106,6 +114,17 @@ struct MonitorView: View {
                     Spacer()
                     Button("Done") { connectionOpen = false }.keyboardShortcut(.cancelAction)
                 }
+                if !profiles.isEmpty {
+                    Menu("Saved handhelds") {
+                        ForEach(profiles.compactMap { $0["id"] as? String }, id: \.self) { id in
+                            if let profile = profiles.first(where: { $0["id"] as? String == id }) {
+                                Button("\(profile["name"] as? String ?? id) · \(profile["host"] as? String ?? "")") {
+                                    useProfile(profile)
+                                }
+                            }
+                        }
+                    }.disabled(busy)
+                }
                 Text("Use the IP address or network name shown on your handheld.").foregroundStyle(.secondary)
                     Grid(alignment: .leading) {
                         GridRow { Text("Host"); TextField("IP or hostname", text: $host); Text("Port"); TextField("Port", text: $port).frame(width: 70) }
@@ -121,15 +140,19 @@ struct MonitorView: View {
                             let ports = result["ports"] as? [Int] ?? []
                             auto = !ports.isEmpty
                             if ports.count == 1 { port = String(ports[0]) }
-                            message = ports.isEmpty ? "No SSH service on ports 22 or 2022." : "SSH ports found: \(ports.map(String.init).joined(separator: ", "))."
+                            message = ports.isEmpty ? "No SSH service on ports 22 or 2022." : "SSH ports found: " + ports.map(String.init).joined(separator: ", ")
                         }}
-                        Button(enabled ? "Disconnect" : "Connect") { run {
-                            if enabled { _ = try await request("/api/disconnect", [:]); return }
+                        if enabled {
+                            Button("Disconnect") { run { _ = try await request("/api/disconnect", [:]) } }
+                        }
+                        Button("Connect") { run {
                             guard let number = Int(port) else { message = "Enter a valid port."; return }
-                            let same = settings["host"] as? String == host && settings["port"] as? Int == number
+                            let trusted = ([settings] + profiles).first {
+                                ($0["host"] as? String)?.lowercased() == host.trimmingCharacters(in: .whitespaces).lowercased() && $0["port"] as? Int == number
+                            }
                             try await connect(["host": host, "port": number, "username": user, "password": password,
                                 "platform": platform, "destination": destination, "detect": auto,
-                                "fingerprint": same ? settings["fingerprint"] as? String ?? "" : ""])
+                                "fingerprint": trusted?["fingerprint"] as? String ?? ""])
                         }}
                     }
                 if !message.isEmpty { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
@@ -138,7 +161,7 @@ struct MonitorView: View {
                 Button("Cancel", role: .cancel) { pending = [:] }
                 Button("Trust and connect") { run { let payload = pending; pending = [:]; try await connect(payload) } }
             } message: {
-                Text("Verify this key against your handheld before trusting it.\n\(pending["fingerprint"] as? String ?? "")")
+                Text("Verify this key against your handheld before trusting it." + "\n" + (pending["fingerprint"] as? String ?? ""))
             }
         }
         .task { await start() }
@@ -217,7 +240,8 @@ struct MonitorView: View {
                         let result = try await request("/api/build", ["roms": batch])
                         saveQueue(queuedROMs.filter { !batch.contains($0) })
                         checked.subtract(batch)
-                        message = "\(result["queued"] as? Int ?? batch.count) sent to the compiler."
+                        let count = result["queued"] as? Int ?? batch.count
+                        message = "\(count) sent to the compiler."
                     }
             }.buttonStyle(.glassProminent).disabled(buildBatch.isEmpty || busy)
             if jobs.isEmpty && queuedROMs.isEmpty {
@@ -248,9 +272,17 @@ struct MonitorView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(job["name"] as? String ?? key).font(.headline)
-                                        Text((job["transfer"] as? [String: Any])?["phase"] as? String ?? job["status"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                                        Text(tr((job["transfer"] as? [String: Any])?["phase"] as? String ?? job["status"] as? String ?? "")).font(.caption).foregroundStyle(.secondary)
                                         if let total = job["total"] as? Int, total > 0 {
                                             ProgressView(value: Double(job["count"] as? Int ?? 0), total: Double(total))
+                                        }
+                                        if job["can_cancel"] as? Bool == true {
+                                            Button("Cancel job") { run { _ = try await request("/api/cancel", ["job": key]) } }
+                                                .buttonStyle(.borderless).disabled(busy)
+                                        }
+                                        if job["can_retry"] as? Bool == true {
+                                            Button("Retry build") { run { _ = try await request("/api/retry", ["job": key]) } }
+                                                .buttonStyle(.borderless).disabled(busy)
                                         }
                                         if job["ready"] as? Bool == true {
                                             Button("Copy to handheld", systemImage: "arrow.up.right") {
@@ -271,7 +303,7 @@ struct MonitorView: View {
         guard !busy else { return }
         busy = true
         message = ""
-        Task { defer { busy = false }; do { try await action() } catch { message = error.localizedDescription } }
+        Task { defer { busy = false }; do { try await action() } catch { message = tr(error.localizedDescription) } }
     }
 
     func request(_ path: String, _ payload: [String: Any]? = nil) async throws -> [String: Any] {
@@ -300,7 +332,9 @@ struct MonitorView: View {
             auto = false; message = "Select the handheld system and destination, then connect again."
         } else {
             auto = false; password = ""
-            settings = try await request("/api/options")["device"] as? [String: Any] ?? [:]
+            let options = try await request("/api/options")
+            profiles = options["profiles"] as? [[String: Any]] ?? []
+            useProfile(options["device"] as? [String: Any] ?? [:])
         }
     }
 
@@ -326,14 +360,19 @@ struct MonitorView: View {
         let available = Set(roms.compactMap { $0["path"] })
         checked.formIntersection(available)
         saveQueue(queuedROMs.filter { available.contains($0) })
-        if initial {
-            settings = result["device"] as? [String: Any] ?? [:]
-            host = settings["host"] as? String ?? ""
-            port = String(settings["port"] as? Int ?? 2022)
-            user = settings["username"] as? String ?? ""
-            platform = settings["platform"] as? String ?? "muos"
-            destination = settings["destination"] as? String ?? ""
-        }
+        profiles = result["profiles"] as? [[String: Any]] ?? []
+        if initial { useProfile(result["device"] as? [String: Any] ?? [:]) }
+    }
+
+    private func useProfile(_ profile: [String: Any]) {
+        settings = profile
+        host = profile["host"] as? String ?? ""
+        port = String(profile["port"] as? Int ?? 2022)
+        user = profile["username"] as? String ?? ""
+        platform = profile["platform"] as? String ?? "muos"
+        destination = profile["destination"] as? String ?? ""
+        password = ""
+        auto = false
     }
 
     func start() async {
@@ -363,6 +402,33 @@ struct MonitorView: View {
                 }
                 try await Task.sleep(for: .seconds(2))
             }
-        } catch is CancellationError {} catch { message = error.localizedDescription }
+        } catch is CancellationError {} catch { message = tr(error.localizedDescription) }
     }
+
+    private static let translations: [String: String] = [
+        "En cola": "Queued",
+        "Paquete listo": "Ready to copy",
+        "Instalado en la handheld": "Installed on handheld",
+        "Copiando a la handheld": "Copying to handheld",
+        "Transferencia interrumpida": "Transfer interrupted",
+        "Transferencia cancelada": "Transfer cancelled",
+        "Compilación cancelada": "Build cancelled",
+        "Revisar la transferencia": "Transfer failed",
+        "Revisar el registro": "Build failed",
+        "Recompilación del juego": "Compiling game",
+        "Compilación del runtime": "Building runtime",
+        "Preparando compilación nativa": "Preparing build",
+        "Preparación del contenedor": "Preparing build",
+        "Preparando paquete": "Preparing package",
+        "Exportando paquete": "Exporting package",
+        "Copia verificada": "Transfer verified",
+        "Conectando por SFTP": "Connecting over SFTP",
+        "Copiando paquete para importar en Android": "Copying Android import package",
+        "Instalando el runtime": "Installing runtime",
+        "Copiando el binario y los recursos": "Copying game files",
+        "Activando y verificando la instalación": "Verifying installation",
+        "Enviando archivos": "Sending files",
+        "Ya hay una transferencia en curso.": "A transfer is already in progress.",
+        "No hay un paquete completo para copiar.": "No complete package to transfer.",
+    ]
 }

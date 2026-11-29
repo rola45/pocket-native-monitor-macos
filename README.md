@@ -17,7 +17,8 @@ Build Nintendo 3DS game packages with Pocket Native and send them to your handhe
 
 - **Build several games in one batch.** Filter your library, select your games, and start the queue when you're ready.
 - **Choose your Pocket Native version.** The app includes Pocket Native 0.6.5. Use the **Kit** menu to select another version.
-- **Check your builds and transfers.** Follow progress, open job logs, and reveal the output in Finder.
+- **Manage builds and transfers.** Follow progress, cancel a queued or active job, retry a failed build, and open logs or output in Finder.
+- **Remember your handhelds.** Switch between saved SFTP host settings, destinations, and verified host keys.
 - **Send games over SFTP.** Install to muOS or a compatible Linux handheld, or copy a package for import in the Android Pocket Native app.
 
 ## Connect your handheld
@@ -46,5 +47,9 @@ This approval applies to the app you opened. An explicit malware detection or da
 <summary>Build from source</summary>
 
 Install the dependencies in `requirements.txt`. Run `./build-macos.sh` with the path to the folder containing the prepared `pocket-native-0.6.5` kit. The resulting ZIP is in `dist/`.
+
+### Sign and notarize a release
+
+Install a **Developer ID Application** signing identity in Keychain and configure a `notarytool` Keychain profile for the Apple Developer team. Set both `PN_SIGN_IDENTITY` (identity name or certificate hash) and `PN_NOTARY_PROFILE` (profile name) when running `build-macos.sh`. The build signs nested macOS binaries with Hardened Runtime, submits the app, attaches the accepted ticket, and checks distribution policy before writing the release ZIP. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 </details>
